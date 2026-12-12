@@ -81,23 +81,61 @@ describe('Drone', () => {
     expect(d.longitude).toBe(home.longitude);
   });
 
-  it('auto-lands on critical battery and warns once at low battery', () => {
+  it('prompts owner at minimum required battery, returns to dock on timeout/confirm, and allows continue until critical battery', () => {
+    let now = 1_000_000;
     const d = make();
     d.command({ deviceId: 'drone-1', type: 'takeoff' });
-    d.battery = 21;
-    for (let i = 0; i < 400 && d.status !== 'landing'; i++) d.tick(0.5);
-    expect(d.status).toBe('landing');
-    expect(d.battery).toBeLessThanOrEqual(AUTO_LAND_BATTERY);
-    const alerts = d.drainAlerts();
-    expect(alerts.filter((a) => a.code === 'LOW_BATTERY')).toHaveLength(1);
-    expect(alerts.some((a) => a.code === 'CRITICAL_BATTERY')).toBe(true);
+    for (let i = 0; i < 60; i++) d.tick(0.5, now); // ~200m from dock
+    expect(d.status).toBe('in_flight');
+    const minReq = d.requiredBatteryToDockPct();
+    expect(minReq).toBeGreaterThan(2);
 
-    // Critical battery lands where the drone is, without flying back.
-    const { latitude, longitude } = d;
-    for (let i = 0; i < 25 && d.status !== 'standby'; i++) d.tick(0.5);
+    // Drop battery to threshold -> triggers RTH decision prompt and pauses outbound motion
+    d.battery = minReq + 0.2;
+    for (let i = 0; i < 20 && !d.rthPrompt; i++) d.tick(0.5, now);
+    expect(d.rthPrompt).not.toBeNull();
+    expect(d.status).toBe('in_flight');
+    const latBeforeWait = d.latitude;
+    d.tick(0.5, now + 5_000);
+    expect(d.rthPrompt).not.toBeNull();
+    expect(d.latitude).toBe(latBeforeWait);
+    const promptAlerts = d.drainAlerts();
+    expect(promptAlerts.some((a) => a.code === 'LOW_BATTERY_RTH_PROMPT')).toBe(true);
+
+    // Timeout (15s elapsed without owner reply) defaults to Return to Dock
+    d.tick(0.5, now + 15_001);
+    expect(d.rthPrompt).toBeNull();
+    expect(d.status).toBe('landing');
+    expect(d.landInPlace).toBe(false);
+    expect(d.flightStatus().return_reason).toBe('low_battery');
+    expect(d.drainAlerts().some((a) => a.code === 'LOW_BATTERY_RTH')).toBe(true);
+
+    // Completes return flight all the way back to the dock
+    for (let i = 0; i < 200 && d.status !== 'standby'; i++) d.tick(0.5, now + 20_000);
     expect(d.status).toBe('standby');
-    expect(d.latitude).toBe(latitude);
-    expect(d.longitude).toBe(longitude);
+    expect(d.latitude).toBe(home.latitude);
+    expect(d.longitude).toBe(home.longitude);
+
+    // Owner choosing "Keep Flying" continues outbound until critical battery (5%) lands in place
+    const d2 = make();
+    d2.command({ deviceId: 'drone-1', type: 'takeoff' });
+    for (let i = 0; i < 60; i++) d2.tick(0.5, now);
+    d2.battery = d2.requiredBatteryToDockPct() + 0.2;
+    for (let i = 0; i < 20 && !d2.rthPrompt; i++) d2.tick(0.5, now);
+    expect(d2.rthPrompt).not.toBeNull();
+
+    d2.command({ deviceId: 'drone-1', type: 'rth_continue' });
+    expect(d2.rthPrompt).toBeNull();
+    expect(d2.status).toBe('in_flight');
+    d2.tick(0.5, now + 1_000);
+    expect(d2.rthPrompt).toBeNull();
+    expect(d2.status).toBe('in_flight');
+
+    d2.battery = AUTO_LAND_BATTERY;
+    d2.tick(0.5, now + 2_000);
+    expect(d2.status).toBe('landing');
+    expect(d2.landInPlace).toBe(true);
+    expect(d2.drainAlerts().some((a) => a.code === 'CRITICAL_BATTERY')).toBe(true);
   });
 
   it('reset puts the drone back on the dock with a full battery', () => {

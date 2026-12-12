@@ -1,0 +1,93 @@
+{
+  "webUrl": "http://localhost:4010",
+  "apiUrl": "http://localhost:4000",
+  "ranAt": "2026-12-12T05:48:46.268Z",
+  "total": 8,
+  "passed": 4,
+  "failed": 4,
+  "results": [
+    {
+      "level": "Level 1",
+      "id": "L1.1",
+      "title": "Cockpit start incident, 3-pt map draw, active timer & single-incident lock",
+      "status": "PASS",
+      "durationMs": 11325,
+      "details": "incidentId=inc-794f388d"
+    },
+    {
+      "level": "Level 1",
+      "id": "L1.2",
+      "title": "Responder join screen metadata + double-submit / clientId deduplication",
+      "status": "PASS",
+      "durationMs": 1002,
+      "details": "activeMayaCount=1"
+    },
+    {
+      "level": "Level 1",
+      "id": "L1.3",
+      "title": "Desktop popover bounds, active-tab toggle close, and mobile viewport integrity",
+      "status": "PASS",
+      "durationMs": 13656,
+      "details": "desktop & mobile bounds verified"
+    },
+    {
+      "level": "Level 2",
+      "id": "L2.1",
+      "title": "Control API telemetry oracle parity & strict unassigned drone isolation",
+      "status": "FAIL",
+      "durationMs": 355,
+      "error": "Expected 403 from /api/devices for participant, got 200",
+      "screenshots": [
+        "/e2e/evidence/L2_1-owner.png",
+        "/e2e/evidence/L2_1-responder.png"
+      ]
+    },
+    {
+      "level": "Level 2",
+      "id": "L2.2",
+      "title": "WebRTC video canvas pixel progress vs video-freeze fault truth",
+      "status": "FAIL",
+      "durationMs": 12832,
+      "error": "Live video frames did not advance before fault (diff=-1)",
+      "screenshots": [
+        "/e2e/evidence/L2_2-owner.png"
+      ]
+    },
+    {
+      "level": "Level 2",
+      "id": "L2.3",
+      "title": "Freshness honesty under socket-delay fault (no false Live badge)",
+      "status": "PASS",
+      "durationMs": 847,
+      "details": "freshnessRow=\"Link: Live (0s) Position: Live (0s) Telemetry: Live (0s) Video: Stale (Frozen)\""
+    },
+    {
+      "level": "Level 3",
+      "id": "L3.1",
+      "title": "3-role sync: Observer telemetry privacy, @fire Ack loop, Read-Only enforcement",
+      "status": "FAIL",
+      "durationMs": 4247,
+      "error": "Expected Observer GPS OFF by default, got \"Share GPS\"",
+      "screenshots": [
+        "/e2e/evidence/L3_1-owner.png",
+        "/e2e/evidence/L3_1-responder.png",
+        "/e2e/evidence/L3_1-observer.png",
+        "/e2e/evidence/L3_1-mobile.png"
+      ]
+    },
+    {
+      "level": "Level 3",
+      "id": "L3.2",
+      "title": "Invite rotation eviction, incident end 409 lock & audit log integrity",
+      "status": "FAIL",
+      "durationMs": 11442,
+      "error": "locator.waitFor: Timeout 8000ms exceeded.\nCall log:\n  - waiting for getByTestId('retry-access-btn') to be visible\n",
+      "screenshots": [
+        "/e2e/evidence/L3_2-owner.png",
+        "/e2e/evidence/L3_2-responder.png",
+        "/e2e/evidence/L3_2-observer.png",
+        "/e2e/evidence/L3_2-mobile.png"
+      ]
+    }
+  ]
+}

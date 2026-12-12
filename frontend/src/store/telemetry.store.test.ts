@@ -58,4 +58,61 @@ describe('telemetry store', () => {
     useTelemetryStore.getState().dismissAlert(alerts[0].id);
     expect(useTelemetryStore.getState().alerts).toHaveLength(19);
   });
+
+  it('tracks return leg on landing and clears flight tracks on new takeoff', () => {
+    const s = useTelemetryStore.getState();
+    s.applyPayload('drone-1', 'flight_status', { flight_status: 'in_flight', mode: 'auto', in_air: true, armed: true });
+    s.applyPayload('drone-1', 'global_position', gp(18.51, 73.81));
+    s.applyPayload('drone-1', 'flight_status', { flight_status: 'landing', mode: 'auto', in_air: true, armed: true });
+    s.applyPayload('drone-1', 'global_position', gp(18.5, 73.8));
+
+    expect(useTelemetryStore.getState().returnTrack['drone-1']).toHaveLength(2);
+
+    s.applyPayload('drone-1', 'flight_status', { flight_status: 'standby', mode: 'auto', in_air: false, armed: false });
+    s.applyPayload('drone-1', 'flight_status', { flight_status: 'taking_off', mode: 'auto', in_air: true, armed: true });
+    expect(useTelemetryStore.getState().track['drone-1']).toHaveLength(0);
+    expect(useTelemetryStore.getState().returnTrack['drone-1']).toHaveLength(0);
+  });
+
+  it('starts track from dock via hydrateTracks and airborne home_position fallback, and keeps dock origin at 2000+ pts', () => {
+    const s = useTelemetryStore.getState();
+    // Simulate late-joining observer receiving 1 live airborne position first, then hydrating historical dock track
+    s.applyPayload('drone-1', 'flight_status', { flight_status: 'in_flight', mode: 'auto', in_air: true, armed: true });
+    s.applyPayload('drone-1', 'global_position', {
+      position: { latitude: 18.55, longitude: 73.85, height: 30, elevation: 630, gps_satellites: 14 },
+      speed: { horizontal: 10, vertical: 0 },
+      home_position: { latitude: 18.50, longitude: 73.80, distance: 7000 },
+      timestamp: 10,
+    });
+    expect(useTelemetryStore.getState().track['drone-1']?.[0]).toEqual([73.80, 18.50, 600]);
+
+    // Hydrate with full dock history prepends dock & intermediate points before live point
+    useTelemetryStore.getState().hydrateTracks({
+      track: {
+        'drone-1': [
+          [73.80, 18.50, 600],
+          [73.825, 18.525, 630],
+        ],
+      },
+      returnTrack: {},
+    });
+    expect(useTelemetryStore.getState().track['drone-1']).toEqual([
+      [73.80, 18.50, 600],
+      [73.825, 18.525, 630],
+      [73.85, 18.55, 630],
+    ]);
+
+    // Exceeding 2000 points keeps dock [0] anchored
+    for (let i = 0; i < 2005; i++) {
+      useTelemetryStore.getState().applyPayload('drone-1', 'global_position', {
+        position: { latitude: 18.55 + (i + 1) * 0.0001, longitude: 73.85, height: 30, elevation: 630, gps_satellites: 14 },
+        speed: { horizontal: 10, vertical: 0 },
+        home_position: { latitude: 18.50, longitude: 73.80, distance: 7000 + i },
+        timestamp: 20 + i,
+      });
+    }
+    const longTrack = useTelemetryStore.getState().track['drone-1'];
+    expect(longTrack).toHaveLength(2000);
+    expect(longTrack[0]).toEqual([73.80, 18.50, 600]);
+  });
 });

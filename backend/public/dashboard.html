@@ -74,6 +74,35 @@
     </table>
   </section>
 
+  <section>
+    <h2>Inject Custom Telemetry (Dynamic Fields Tester)</h2>
+    <div class="row" style="margin-bottom:8px">
+      <label>Drone <select id="ct-dev" data-testid="dash-ct-dev"><option value="drone-1">Drone 1</option></select></label>
+      <label>Attribute <input id="ct-attr" value="thermal" style="width:140px" data-testid="dash-ct-attr" /></label>
+      <button type="button" id="ct-preset-thermal">Preset: Thermal</button>
+      <button type="button" id="ct-preset-gas">Preset: Gas Sensor</button>
+      <button type="button" id="ct-preset-payload">Preset: Payload</button>
+      <button type="button" id="ct-preset-batt">Preset: Extra Battery Field</button>
+    </div>
+    <div class="row">
+      <textarea id="ct-json" rows="2" style="flex:1;min-width:260px;background:#0f1115;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font:12px ui-monospace,monospace" data-testid="dash-ct-json">{"hotspot_c": 86.4, "ambient_c": 29.1, "flame_detected": true, "zone": "North Roof"}</textarea>
+      <button type="button" id="ct-send" class="primary" data-testid="dash-ct-send">Inject Telemetry</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Incident Participants (Auto-Move Simulation)</h2>
+    <div class="row" style="margin-bottom:10px">
+      <button id="psim-toggle" class="primary" data-testid="dash-participant-sim-toggle">Start Auto-Move Simulation</button>
+      <span id="psim-status" class="pill" data-testid="dash-participant-sim-status">stopped</span>
+      <span id="psim-inc" style="color:var(--muted);font-size:12px">No active incident</span>
+    </div>
+    <table>
+      <thead><tr><th>Participant</th><th>Role</th><th>Presence</th><th>Last Seen</th><th>Coordinates</th></tr></thead>
+      <tbody id="psim-participants"><tr><td colspan="5" style="color:var(--muted)">No active incident participants.</td></tr></tbody>
+    </table>
+  </section>
+
   <details class="section" data-testid="dash-faults">
     <summary>Faults — break things on purpose (socket and video)</summary>
     <h2>Socket</h2>
@@ -117,7 +146,7 @@
 (() => {
   const api = location.origin;
   const $ = (id) => document.getElementById(id);
-  const state = { orgId: 'flytbase', devices: [], data: {} };
+  const state = { orgId: 'flytbase', devices: [], data: {}, pending: {}, participantSim: { running: false, incidentId: null, incidentTitle: null, participants: [] } };
 
   const log = (msg) => {
     const el = $('log');
@@ -131,7 +160,7 @@
     return json;
   };
   const act = (label, method, path, body) =>
-    call(method, path, body).then((r) => { log(`${label}: ok`); return r; }).catch((e) => log(`${label}: ${e.message}`));
+    call(method, path, body).then((r) => { log(`${label}: ${r && r.ok === false ? r.error || 'rejected' : 'ok'}`); return r; }).catch((e) => log(`${label}: ${e.message}`));
 
   const socket = io(api, { auth: { 'org-id': state.orgId }, transports: ['websocket'] });
   const subscribed = new Set();
@@ -146,6 +175,11 @@
     if (!m) return;
     const [, , deviceId, attr] = m;
     (state.data[deviceId] ||= {})[attr] = payload;
+    if (attr === 'flight_status') {
+      const st = payload?.flight_status;
+      if (state.pending[deviceId] === 'takeoff' && st && st !== 'standby') delete state.pending[deviceId];
+      if (state.pending[deviceId] === 'land' && (st === 'landing' || st === 'standby')) delete state.pending[deviceId];
+    }
     render();
   });
   const subscribeDevice = (d) => {
@@ -159,6 +193,9 @@
       const t = state.data[d.id] || {};
       const st = t.flight_status?.flight_status || '—';
       const inAir = t.flight_status?.in_air;
+      const pend = state.pending[d.id];
+      const takeoffDisabled = Boolean(inAir || pend === 'takeoff');
+      const landDisabled = Boolean(!inAir || st === 'landing' || pend === 'land');
       const gp = t.global_position;
       const vid = t.video?.enabled;
       return `<tr data-testid="dash-row-${d.id}">
@@ -170,8 +207,8 @@
         <td class="num">${fmt(gp?.home_position?.distance, ' m', 0)}</td>
         <td><span class="pill ${vid ? 'ok' : ''}">${vid ? 'on' : 'off'}</span></td>
         <td class="row">
-          <button data-cmd="takeoff" data-id="${d.id}" ${inAir ? 'disabled' : ''} data-testid="dash-takeoff-${d.id}">Take off</button>
-          <button data-cmd="land" data-id="${d.id}" ${inAir ? '' : 'disabled'} data-testid="dash-land-${d.id}">Land</button>
+          <button data-cmd="takeoff" data-id="${d.id}" ${takeoffDisabled ? 'disabled' : ''} data-testid="dash-takeoff-${d.id}">Take off</button>
+          <button data-cmd="land" data-id="${d.id}" ${landDisabled ? 'disabled' : ''} data-testid="dash-land-${d.id}">Land</button>
           <button data-video="${vid ? 'stop' : 'start'}" data-id="${d.id}">${vid ? 'Stop video' : 'Start video'}</button>
           <button class="danger" data-remove="${d.id}">Remove</button>
         </td></tr>`;
@@ -181,7 +218,18 @@
 
   $('drones').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.cmd) act(`${b.dataset.cmd} ${b.dataset.id}`, 'POST', '/api/control/command', { deviceId: b.dataset.id, type: b.dataset.cmd });
+    if (b.dataset.cmd) {
+      const id = b.dataset.id;
+      const cmd = b.dataset.cmd;
+      state.pending[id] = cmd;
+      b.disabled = true;
+      act(`${cmd} ${id}`, 'POST', '/api/control/command', { deviceId: id, type: cmd }).then((r) => {
+        if (!r || r.ok === false) {
+          if (state.pending[id] === cmd) delete state.pending[id];
+          render();
+        }
+      });
+    }
     else if (b.dataset.video) act(`video ${b.dataset.video} ${b.dataset.id}`, 'POST', '/api/control/video', { action: b.dataset.video, deviceId: b.dataset.id });
     else if (b.dataset.remove) act(`remove ${b.dataset.remove}`, 'DELETE', `/api/control/drones/${b.dataset.remove}`);
   });
@@ -194,7 +242,13 @@
   };
   $('sim-start').onclick = () => act('sim start', 'POST', '/api/control/sim', { action: 'start' });
   $('sim-stop').onclick = () => act('sim stop', 'POST', '/api/control/sim', { action: 'stop' });
-  $('sim-reset').onclick = () => act('sim reset', 'POST', '/api/control/sim', { action: 'reset' });
+  $('sim-reset').onclick = () => act('sim reset', 'POST', '/api/control/sim', { action: 'reset' }).then(() => { state.pending = {}; render(); });
+  $('psim-toggle').onclick = () => {
+    const nextAction = state.participantSim.running ? 'stop' : 'start';
+    act(`participant auto-move ${nextAction}`, 'POST', '/api/control/participant-sim', { action: nextAction }).then((r) => {
+      if (r) { state.participantSim = r; renderParticipantSim(); }
+    });
+  };
   $('speed-apply').onclick = () => act('speed', 'POST', '/api/control/sim', { action: 'start', speed: parseFloat($('speed').value) || 1 });
   $('video-all-start').onclick = () => act('video start all', 'POST', '/api/control/video', { action: 'start' });
   $('video-all-stop').onclick = () => act('video stop all', 'POST', '/api/control/video', { action: 'stop' });
@@ -223,13 +277,69 @@
     }).join('');
   }
   function renderVideoDevices() {
+    const drones = state.devices.filter((d) => d.type === 'drone');
     const sel = $('f-video-dev'); const cur = sel.value;
-    sel.innerHTML = '<option value="">all</option>' + state.devices.filter((d) => d.type === 'drone').map((d) => `<option value="${d.id}">${d.name}</option>`).join('');
+    sel.innerHTML = '<option value="">all</option>' + drones.map((d) => `<option value="${d.id}">${d.name}</option>`).join('');
     sel.value = cur;
+    const ctSel = $('ct-dev'); const ctCur = ctSel.value;
+    if (drones.length > 0) {
+      ctSel.innerHTML = drones.map((d) => `<option value="${d.id}">${d.name}</option>`).join('');
+      if (drones.some((d) => d.id === ctCur)) ctSel.value = ctCur;
+    }
+  }
+
+  const setCustomPreset = (attr, obj) => {
+    $('ct-attr').value = attr;
+    $('ct-json').value = JSON.stringify(obj, null, 0);
+  };
+  $('ct-preset-thermal').onclick = () => setCustomPreset('thermal', { hotspot_c: 86.4, ambient_c: 29.1, flame_detected: true, zone: 'North Roof' });
+  $('ct-preset-gas').onclick = () => setCustomPreset('gas_sensor', { co2_ppm: 1420, voc_ppb: 680, hazard_level: 'elevated' });
+  $('ct-preset-payload').onclick = () => setCustomPreset('payload_metrics', { lidar_range_m: 18.5, gimbal_pitch_deg: -45, zoom: '4x' });
+  $('ct-preset-batt').onclick = () => setCustomPreset('battery', { percent: 74, voltage: 22.8, temperature: 31, remaining_flight_time: 1240, cell_cycles: 42, health: 'good' });
+  $('ct-send').onclick = () => {
+    const deviceId = $('ct-dev').value;
+    const attribute = ($('ct-attr').value || '').trim();
+    let payload;
+    try {
+      payload = JSON.parse($('ct-json').value);
+    } catch (e) {
+      log(`custom telemetry: invalid JSON (${e.message})`);
+      return;
+    }
+    act(`inject ${deviceId}.${attribute}`, 'POST', '/api/control/telemetry', { deviceId, attribute, payload });
+  };
+
+  function renderParticipantSim() {
+    const ps = state.participantSim || {};
+    const btn = $('psim-toggle');
+    const st = $('psim-status');
+    const inc = $('psim-inc');
+    btn.textContent = ps.running ? 'Stop Auto-Move Simulation' : 'Start Auto-Move Simulation';
+    btn.className = ps.running ? 'danger' : 'primary';
+    btn.disabled = !ps.incidentId;
+    st.textContent = ps.running ? 'simulating' : 'stopped';
+    st.className = 'pill ' + (ps.running ? 'ok' : '');
+    inc.textContent = ps.incidentId ? `Incident: ${ps.incidentTitle} (${(ps.participants || []).length} participants)` : 'No active incident';
+    const rows = (ps.participants || []).map((p) => {
+      const loc = p.location;
+      const dotCls = p.presence === 'online' ? 'ok' : 'warn';
+      const seenTs = loc?.updatedAt || p.disconnectedAt || p.joinedAt;
+      const seenStr = seenTs ? new Date(seenTs).toLocaleTimeString() : '—';
+      const coords = loc ? `${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)} (${loc.source})` : 'No location';
+      return `<tr>
+        <td><b>${p.name}</b></td>
+        <td>${p.role}</td>
+        <td><span class="pill ${dotCls}">${p.presence}</span></td>
+        <td>${seenStr}</td>
+        <td class="num">${coords}</td>
+      </tr>`;
+    });
+    $('psim-participants').innerHTML = rows.join('') || '<tr><td colspan="5" style="color:var(--muted)">No active incident participants.</td></tr>';
   }
 
   const poll = async () => {
     try { renderFaults(await call('GET', '/api/control/fault')); } catch (e) { /* backend down; header pills say so */ }
+    try { state.participantSim = await call('GET', '/api/control/participant-sim'); renderParticipantSim(); } catch (e) { /* ignore */ }
     try {
       const h = await call('GET', '/api/health');
       setPill('sim', `sim: ${h.simulator}`, h.simulator === 'connected' ? 'ok' : 'bad');

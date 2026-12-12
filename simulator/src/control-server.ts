@@ -46,10 +46,13 @@ export function createControlServer(world: World): Server {
         }
         case 'POST /command': {
           const body = (await readJson(req)) as Partial<Command>;
-          if (typeof body.deviceId !== 'string' || (body.type !== 'takeoff' && body.type !== 'land')) {
-            return send(res, 400, { error: 'deviceId and type (takeoff|land) are required' });
+          if (
+            typeof body.deviceId !== 'string' ||
+            !['takeoff', 'land', 'rth_confirm', 'rth_continue'].includes(body.type ?? '')
+          ) {
+            return send(res, 400, { error: 'deviceId and valid command type are required' });
           }
-          return send(res, 200, world.command({ deviceId: body.deviceId, type: body.type }));
+          return send(res, 200, world.command({ deviceId: body.deviceId, type: body.type! }));
         }
         case 'POST /drones': {
           const body = (await readJson(req)) as AddDroneRequest;

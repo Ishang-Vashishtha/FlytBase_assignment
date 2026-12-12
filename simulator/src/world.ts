@@ -137,10 +137,12 @@ export class World {
     const t = (deviceId: string, attr: Parameters<typeof topic>[2]) => topic(this.opts.orgId, deviceId, attr);
 
     for (const drone of this.drones.values()) {
-      drone.tick(dt);
+      const hadPrompt = drone.rthPrompt !== null;
+      drone.tick(dt, now);
+      const hasPrompt = drone.rthPrompt !== null;
       out.push({ topic: t(drone.id, 'global_position'), payload: drone.globalPosition(now) });
       out.push({ topic: t(drone.id, 'attitude'), payload: drone.attitude() });
-      if (slow) {
+      if (slow || hadPrompt !== hasPrompt) {
         out.push({ topic: t(drone.id, 'heartbeat'), payload: drone.heartbeat(now) });
         out.push({ topic: t(drone.id, 'battery'), payload: drone.batteryPayload() });
         out.push({ topic: t(drone.id, 'flight_status'), payload: drone.flightStatus() });

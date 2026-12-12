@@ -78,7 +78,27 @@ describe('socket', () => {
     late.emit('Subscribe', { topic: t });
     late.emit('Subscribe', { topic: DEVICES_TOPIC });
     expect(await replayedBattery).toEqual({ percent: 77 });
-    expect(await replayedDevices).toEqual([{ id: 'drone-1', type: 'drone', name: 'Drone 1' }]);
+    expect(await replayedDevices).toMatchObject([{ id: 'drone-1', type: 'drone', name: 'Drone 1' }]);
+
+    // FR-3.3: Inject custom telemetry attribute dynamically and verify discovery on DEVICES_TOPIC
+    const customTopic = topic('flytbase', 'drone-1', 'thermal');
+    const customMsg = new Promise<unknown>((r) => late.once(customTopic, r));
+    const discoveredDevices = new Promise<Array<{ id: string; telemetryAttributes?: string[] }>>((r) => {
+      const onDev = (devs: Array<{ id: string; telemetryAttributes?: string[] }>) => {
+        if (devs.some((d) => d.id === 'drone-1' && d.telemetryAttributes?.includes('thermal'))) {
+          late.off(DEVICES_TOPIC, onDev);
+          r(devs);
+        }
+      };
+      late.on(DEVICES_TOPIC, onDev);
+    });
+    late.emit('Subscribe', { topic: customTopic });
+    const injRes = await request(app.app)
+      .post('/api/control/telemetry')
+      .send({ deviceId: 'drone-1', attribute: 'thermal', payload: { hotspot_c: 88.5, flame_detected: true } });
+    expect(injRes.status).toBe(200);
+    expect(await customMsg).toEqual({ hotspot_c: 88.5, flame_detected: true });
+    expect((await discoveredDevices)[0].telemetryAttributes).toContain('thermal');
 
     const ack = await new Promise<{ ok: boolean; error?: string }>((r) => late.emit('command', { deviceId: 'drone-1' }, r));
     expect(ack.ok).toBe(false);

@@ -1,4 +1,4 @@
-import type { ActiveFault, FaultKind, FaultRequest } from '@cockpit/protocol';
+import { INCIDENT_TOPIC, type ActiveFault, type FaultKind, type FaultRequest } from '@cockpit/protocol';
 import type { VideoController, VideoMode } from './video.js';
 
 export interface FaultDeps {
@@ -67,7 +67,7 @@ export class FaultController {
 
   shouldDrop(topic: string): boolean {
     const d = this.active(this.drop);
-    if (!d || topic === 'devices') return false;
+    if (!d || topic === 'devices' || topic === INCIDENT_TOPIC) return false;
     return Math.random() * 100 < d.pct;
   }
 
