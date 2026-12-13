@@ -199,7 +199,9 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 .video-error { padding: 6px 10px; font-size: 11px; color: var(--error-50); }
 
 /* Toasts */
-.toasts { position: fixed; right: 16px; top: 60px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+.toasts { position: fixed; right: 16px; top: 60px; display: flex; flex-direction: column; gap: 8px; z-index: 50; pointer-events: none; }
+.toasts > * { pointer-events: auto; }
+.cockpit:has(.participants-widget) .toasts { left: 50%; right: auto; transform: translateX(-50%); top: 64px; align-items: center; }
 .toast { background: var(--bg-level-2); border: 1px solid var(--outline-primary); border-left: 4px solid var(--primary-100); border-radius: 6px; padding: 8px 32px 8px 12px; min-width: 260px; max-width: 380px; position: relative; color: var(--text-1); }
 .toast-body { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 13px; }
 .toast-action-btn { font-size: 11px; padding: 3px 9px; }
@@ -1547,7 +1549,8 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
   .incident-error-card .btn {
     min-height: 44px;
   }
-  .toasts { left: 8px; right: 8px; top: 8px; }
+  .toasts { left: 8px; right: 8px; top: 8px; transform: none; align-items: stretch; }
+  .cockpit:has(.participants-widget) .toasts { left: 8px; right: 84px; top: 8px; transform: none; align-items: stretch; }
   .toast { min-width: 0; }
   .log-modal-card { max-height: 92dvh; padding: 14px; }
   .log-entries-list { max-height: 44dvh; }

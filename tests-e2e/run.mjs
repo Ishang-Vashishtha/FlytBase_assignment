@@ -154,7 +154,7 @@ async function waitForHealth() {
 }
 
 async function cleanupPreexisting() {
-  await apiJson('/api/control/fault', { method: 'POST', body: JSON.stringify({ kind: 'clear' }) }).catch(() => undefined);
+  await apiJson('/api/control/fault', { method: 'DELETE' }).catch(() => undefined);
   await apiJson('/api/control/sim', { method: 'POST', body: JSON.stringify({ action: 'reset' }) }).catch(() => undefined);
   await apiJson('/api/control/sim', { method: 'POST', body: JSON.stringify({ action: 'start' }) }).catch(() => undefined);
 }
@@ -181,6 +181,7 @@ async function main() {
 
   const browser = await chromium.launch({
     headless: true,
+    channel: 'chrome',
     args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'],
   });
 
@@ -288,7 +289,7 @@ async function main() {
       activeCreatedOwnerToken = ownerToken;
 
       const t1 = await ownerPage.getByTestId('drawer-incident-timer').innerText();
-      await ownerPage.waitForTimeout(1200);
+      await ownerPage.waitForTimeout(2200);
       const t2 = await ownerPage.getByTestId('drawer-incident-timer').innerText();
       assert(t1 !== t2 && t2.includes('Running'), `Cockpit timer did not advance (${t1} -> ${t2})`);
 
@@ -335,16 +336,15 @@ async function main() {
       });
       await responderPage.getByTestId('incident-room-title').waitFor({ state: 'visible', timeout: 10000 });
 
-      const cid = await responderPage.evaluate(() => localStorage.getItem('flytbase_client_id') || 'e2e-cid-fallback');
-      await apiJson(`/api/incidents/${incidentId}/join`, {
-        method: 'POST',
-        body: JSON.stringify({
-          token: responderTokenOnly,
-          name: 'Maya-E2E',
-          responderType: 'fire',
-          clientId: cid,
-        }),
-      });
+      // Probe duplicate same-clientId join via independent probe clientId (without overwriting responderPage's token)
+      const probeBody = {
+        token: responderTokenOnly,
+        name: 'Dedup-Probe',
+        responderType: 'medical',
+        clientId: 'e2e-dedup-probe-cid',
+      };
+      await apiJson(`/api/incidents/${incidentId}/join`, { method: 'POST', body: JSON.stringify(probeBody) });
+      await apiJson(`/api/incidents/${incidentId}/join`, { method: 'POST', body: JSON.stringify(probeBody) });
 
       const partsRes = await apiJson(`/api/incidents/${incidentId}/participants`, {
         headers: { 'x-owner-token': ownerToken },
@@ -353,11 +353,14 @@ async function main() {
       const activeMayas = (partsRes.body.participants || []).filter(
         (p) => p.presence !== 'left' && p.name === 'Maya-E2E',
       );
-      assert(
-        activeMayas.length === 1,
-        `Duplicate responder created on double-join/retry! Found ${activeMayas.length} active "Maya-E2E" entries`,
+      const activeProbes = (partsRes.body.participants || []).filter(
+        (p) => p.presence !== 'left' && p.name === 'Dedup-Probe',
       );
-      return `activeMayaCount=${activeMayas.length}`;
+      assert(
+        activeMayas.length === 1 && activeProbes.length === 1,
+        `Duplicate responder created on double-join/retry! Maya=${activeMayas.length}, Probe=${activeProbes.length}`,
+      );
+      return `activeMaya=${activeMayas.length}, activeProbe=${activeProbes.length}`;
     });
 
     await runCheck('Level 1', 'L1.3', 'Desktop popover bounds, active-tab toggle close, and mobile viewport integrity', { owner: ownerPage, mobile: mobilePage }, async () => {
@@ -392,6 +395,12 @@ async function main() {
       await mobilePage.getByTestId('join-name-input').fill('Field-Obs-Mobile');
       await mobilePage.getByTestId('join-submit-btn').click();
       await mobilePage.getByTestId('incident-room-title').waitFor({ state: 'visible', timeout: 10000 });
+      const mobBrief = mobilePage.getByTestId('brief-modal');
+      await mobBrief.waitFor({ state: 'visible', timeout: 1500 }).catch(() => undefined);
+      if (await mobBrief.isVisible().catch(() => false)) {
+        await mobBrief.getByRole('button', { name: /Caught Up|Close/i }).first().click();
+        await mobBrief.waitFor({ state: 'hidden', timeout: 4000 }).catch(() => undefined);
+      }
 
       const mobToggle = mobilePage.getByTestId('mobile-panel-toggle');
       await mobToggle.waitFor({ state: 'visible' });
@@ -420,9 +429,10 @@ async function main() {
     await runCheck('Level 2', 'L2.1', 'Control API telemetry oracle parity & strict unassigned drone isolation', { owner: ownerPage, responder: responderPage }, async () => {
       // Responder participant token MUST be rejected by fleet-wide /api/devices (403)
       const respToken = await responderPage.evaluate(
-        (iid) => localStorage.getItem(`flytbase_incident_pt_${iid}`) || '',
+        (iid) => sessionStorage.getItem(`flytbase_incident_participant_${iid}`) || '',
         incidentId,
       );
+      assert(Boolean(respToken), 'Responder participant token missing from sessionStorage');
       const fleetForbidden = await apiJson('/api/devices', {
         headers: { 'x-participant-token': respToken },
       });
@@ -434,7 +444,8 @@ async function main() {
       assert(leakedDom === 0, 'Unassigned drone-3 leaked into Incident Room DOM device list');
 
       // Verify known telemetry oracle injection matches displayed UI value
-      await apiJson('/api/control/sim', { method: 'POST', body: JSON.stringify({ action: 'pause' }) });
+      const stopSim = await apiJson('/api/control/sim', { method: 'POST', body: JSON.stringify({ action: 'stop' }) });
+      assert(stopSim.ok, `Failed to stop simulator before telemetry oracle: ${stopSim.status}`);
       const inj = await apiJson('/api/control/telemetry', {
         method: 'POST',
         body: JSON.stringify({
@@ -448,10 +459,11 @@ async function main() {
       const battText = await responderPage.getByTestId('telemetry-battery').innerText();
       assert(battText.includes('67'), `Telemetry parity mismatch: oracle sent 67%, UI shows "${battText}"`);
       await apiJson('/api/control/sim', { method: 'POST', body: JSON.stringify({ action: 'start' }) });
-      await apiJson('/api/control/command', {
+      const cmdRes = await apiJson('/api/control/command', {
         method: 'POST',
-        body: JSON.stringify({ deviceId: 'drone-1', command: 'takeoff' }),
+        body: JSON.stringify({ deviceId: 'drone-1', type: 'takeoff' }),
       });
+      assert(cmdRes.ok, `Takeoff command failed: ${cmdRes.status}`);
       return `battery=${battText}, isolated=drone-1,drone-2`;
     });
 
@@ -470,46 +482,52 @@ async function main() {
       // Inject video-freeze on drone-1 and verify UI stops claiming "live"
       const freezeRes = await apiJson('/api/control/fault', {
         method: 'POST',
-        body: JSON.stringify({ kind: 'video-freeze', droneId: 'drone-1', durationMs: 12000 }),
+        body: JSON.stringify({ kind: 'video-freeze', deviceId: 'drone-1', seconds: 12 }),
       });
-      assert(freezeRes.ok, 'Failed to trigger video-freeze fault');
+      assert(freezeRes.ok, `Failed to trigger video-freeze fault: ${freezeRes.status}`);
 
       let detectedFreeze = false;
       let observedBadge = '';
-      for (let i = 0; i < 12; i += 1) {
+      for (let i = 0; i < 16; i += 1) {
         await ownerPage.waitForTimeout(500);
         observedBadge = (await ownerPage.getByTestId('video-state').innerText()).toLowerCase();
         const freshText = (await ownerPage.getByTestId('drone-freshness-row').innerText()).toLowerCase();
-        if (observedBadge.includes('frozen') || freshText.includes('stale')) {
+        if (observedBadge.includes('frozen') && freshText.includes('stale')) {
           detectedFreeze = true;
           break;
         }
       }
-      await apiJson('/api/control/fault', { method: 'POST', body: JSON.stringify({ kind: 'clear' }) });
+      await apiJson('/api/control/fault', { method: 'DELETE' });
       assert(detectedFreeze, `UI lied about frozen video stream! video-state stayed "${observedBadge}" during active video-freeze fault`);
+      // Wait briefly for video to recover cleanly before telemetry freshness check L2.3
+      for (let i = 0; i < 12; i += 1) {
+        const s = (await ownerPage.getByTestId('video-state').innerText()).toLowerCase();
+        if (s === 'live') break;
+        await ownerPage.waitForTimeout(500);
+      }
       return `cleanDiff=${playingDiff.toFixed(2)}, freezeBadge="${observedBadge}"`;
     });
 
     await runCheck('Level 2', 'L2.3', 'Freshness honesty under socket-delay fault (no false Live badge)', { owner: ownerPage }, async () => {
       const delayRes = await apiJson('/api/control/fault', {
         method: 'POST',
-        body: JSON.stringify({ kind: 'socket-delay', delayMs: 2400, durationMs: 10000 }),
+        body: JSON.stringify({ kind: 'socket-delay', value: 2400, seconds: 10 }),
       });
-      assert(delayRes.ok, 'Failed to trigger socket-delay fault');
+      assert(delayRes.ok, `Failed to trigger socket-delay fault: ${delayRes.status}`);
 
       let caughtDelay = false;
       let rowText = '';
-      for (let i = 0; i < 12; i += 1) {
+      for (let i = 0; i < 14; i += 1) {
         await ownerPage.waitForTimeout(500);
         rowText = await ownerPage.getByTestId('drone-freshness-row').innerText();
         const faultsVisible = await ownerPage.getByTestId('drone-faults-detected').isVisible().catch(() => false);
         const faultsText = faultsVisible ? await ownerPage.getByTestId('drone-faults-detected').innerText() : '';
-        if (/delayed|stale|disconnected/i.test(rowText) || /delayed|loss/i.test(faultsText)) {
+        if (/(Link|Position|Telemetry):\s*(Delayed|Stale|Disconnected)/i.test(rowText) || /TELEM_DELAYED|delayed|loss|offline/i.test(faultsText)) {
           caughtDelay = true;
           break;
         }
       }
-      await apiJson('/api/control/fault', { method: 'POST', body: JSON.stringify({ kind: 'clear' }) });
+      await apiJson('/api/control/fault', { method: 'DELETE' });
       assert(caughtDelay, `Freshness pills stayed falsely Live under 2.4s socket delay! Row: "${rowText}"`);
       return `freshnessRow="${rowText.replace(/\s+/g, ' ')}"`;
     });
@@ -524,9 +542,20 @@ async function main() {
       await observerPage.getByTestId('join-submit-btn').click();
       await observerPage.getByTestId('incident-room-title').waitFor({ state: 'visible', timeout: 10000 });
 
-      // Observer defaults GPS OFF & numeric telemetry hidden
-      const gpsText = await observerPage.getByTestId('share-location-btn').innerText();
-      assert(gpsText.includes('OFF'), `Expected Observer GPS OFF by default, got "${gpsText}"`);
+      // Dismiss auto-opened Late-Joiner Situation Brief modal (fetches asynchronously >30s after start)
+      const briefModal = observerPage.getByTestId('brief-modal');
+      await briefModal.waitFor({ state: 'visible', timeout: 3000 }).catch(() => undefined);
+      if (await briefModal.isVisible().catch(() => false)) {
+        await briefModal.getByRole('button', { name: /Caught Up|Close/i }).first().click();
+        await briefModal.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => undefined);
+      }
+
+      // Observer defaults GPS OFF ("Share GPS", not "GPS Live") & numeric telemetry hidden
+      const gpsText = (await observerPage.getByTestId('share-location-btn').innerText()).trim();
+      assert(
+        gpsText.includes('Share GPS') && !gpsText.includes('GPS Live'),
+        `Expected Observer GPS OFF by default ("Share GPS"), got "${gpsText}"`,
+      );
       assert((await observerPage.getByTestId('telemetry-battery').count()) === 0, 'Observer saw numeric telemetry before opt-in');
       await observerPage.getByTestId('observer-telemetry-toggle').click();
       await observerPage.getByTestId('telemetry-battery').waitFor({ state: 'visible' });
@@ -540,15 +569,46 @@ async function main() {
       await respToast.waitFor({ state: 'visible', timeout: 8000 });
       await respToast.getByRole('button', { name: 'Acknowledge' }).click();
 
-      await ownerPage.waitForTimeout(600);
-      const chatText = await ownerPage.getByTestId('chat-panel').innerText();
-      assert(chatText.includes('Acked (1/1)') || chatText.includes('Maya-E2E'), 'Owner chat did not reflect Responder Ack');
+      await ownerPage.getByTestId('chat-panel').getByText(/Ack 1\/1/).waitFor({ state: 'visible', timeout: 8000 });
+
+      // Field Feed Snap Drone Frame (FR-4.1)
+      await responderPage.getByTestId('field-feed-toggle-btn').click();
+      await responderPage.getByTestId('field-feed-snap-btn').click();
+      await responderPage.getByTestId('field-feed-note-input').fill('Drone snap edge check');
+      await responderPage.getByTestId('field-feed-submit-btn').click();
+      await ownerPage.getByTestId('field-feed-toggle-btn').click();
+      await ownerPage.getByTestId('field-feed-panel').getByText('Drone snap edge check').waitFor({ state: 'visible', timeout: 8000 });
+
+      // Responder places Pin + @droneteam Look Here (FR-4.3 / XC-2)
+      await responderPage.getByTestId('annotations-toggle-btn').click();
+      await responderPage.getByTestId('draw-ann-point-btn').click();
+      const respMap = await responderPage.getByTestId('map-canvas').boundingBox();
+      assert(respMap && respMap.width > 100, 'Responder map canvas missing for pin draw');
+      await responderPage.mouse.click(respMap.x + respMap.width * 0.45, respMap.y + respMap.height * 0.5);
+      await responderPage.getByTestId('ann-label-input').fill('West Relief Valve');
+      await responderPage.getByTestId('ann-save-btn').click();
+      const lookBtn = responderPage.locator('[data-testid^="ann-look-here-"]').first();
+      await lookBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await lookBtn.click();
+
+      await ownerPage.getByTestId('chat-toggle-btn').click();
+      await ownerPage.getByTestId('chat-panel').getByText(/West Relief Valve/).first().waitFor({ state: 'visible', timeout: 8000 });
+
+      // Offline Network Auto-Queue + Auto-Resync (NFR-3.1)
+      await responderCtx.setOffline(true);
+      await responderPage.getByTestId('chat-toggle-btn').click();
+      await responderPage.getByTestId('chat-input').fill('Offline buffered report');
+      await responderPage.getByTestId('chat-send-btn').click();
+      await responderPage.getByTestId('alert-toast').filter({ hasText: /queued/i }).first().waitFor({ state: 'visible', timeout: 8000 });
+      await responderCtx.setOffline(false);
+      await ownerPage.getByTestId('chat-panel').getByText('Offline buffered report').first().waitFor({ state: 'visible', timeout: 12000 });
 
       // Grab observer participant id + token to test Read-Only RBAC enforcement
       observerParticipantToken = await observerPage.evaluate(
-        (iid) => localStorage.getItem(`flytbase_incident_pt_${iid}`) || '',
+        (iid) => sessionStorage.getItem(`flytbase_incident_participant_${iid}`) || '',
         incidentId,
       );
+      assert(Boolean(observerParticipantToken), 'Observer participant token missing from sessionStorage');
       const pList = (await apiJson(`/api/incidents/${incidentId}/participants`, { headers: { 'x-owner-token': ownerToken } })).body.participants;
       const obsPart = pList.find((p) => p.name === 'Regulator-Obs' && p.presence !== 'left');
       assert(Boolean(obsPart), 'Observer missing from Owner participant list');
@@ -560,7 +620,7 @@ async function main() {
       await ctxToggle.waitFor({ state: 'visible', timeout: 5000 });
       await ctxToggle.click();
 
-      await observerPage.waitForTimeout(400);
+      await observerPage.getByTestId('incident-role-badge').filter({ hasText: 'READ-ONLY' }).waitFor({ state: 'visible', timeout: 5000 });
       const roBadge = await observerPage.getByTestId('incident-role-badge').innerText();
       assert(roBadge.includes('READ-ONLY'), `Expected Observer badge READ-ONLY, got "${roBadge}"`);
 
@@ -579,8 +639,8 @@ async function main() {
       await ownerPage.getByTestId('room-invites-toggle').click();
       await ownerPage.getByTestId('rotate-all-invites-btn').click();
 
-      await responderPage.getByTestId('retry-access-btn').waitFor({ state: 'visible', timeout: 8000 });
-      await observerPage.getByTestId('retry-access-btn').waitFor({ state: 'visible', timeout: 8000 });
+      await responderPage.getByText(/Incident Access Unavailable|Removed from Incident|access was revoked/i).waitFor({ state: 'visible', timeout: 8000 });
+      await observerPage.getByText(/Incident Access Unavailable|Removed from Incident|access was revoked/i).waitFor({ state: 'visible', timeout: 8000 });
       const oldCheck = await apiJson(`/api/incidents/${incidentId}?token=${responderTokenOnly}`);
       assert(oldCheck.status === 403, `Old invite token still accepted (${oldCheck.status})`);
 
@@ -596,7 +656,7 @@ async function main() {
       const logModalText = await ownerPage.getByTestId('incident-log-modal').innerText();
       assert(logModalText.includes('Acknowledged message'), 'Audit log is missing "Acknowledged message" receipt entry');
       assert(logModalText.includes('Taking off'), 'Audit log is missing drone "Taking off" event');
-      assert(logModalText.includes('Incident ended'), 'Audit log is missing "Incident ended" event');
+      assert(logModalText.includes('Ended:') && logModalText.includes('Simulator'), 'Audit log is missing Ended timestamp or Simulator fault entries');
 
       // Ensure no download log button exists per FR-1.5 spec
       const dlCount = await ownerPage.getByTestId('incident-log-modal').getByRole('button', { name: /download/i }).count();
@@ -611,6 +671,21 @@ async function main() {
       assert(postClose.status === 409, `Expected 409 on closed incident message mutation, got ${postClose.status}`);
       return 'eviction, audit trail & 409 close lock verified';
     });
+
+    await runCheck('Level 3', 'L3.3', 'Cockpit cross-owner Incident History & closed media/pin debrief parity', { owner: ownerPage }, async () => {
+      await ownerPage.goto(WEB_URL, { waitUntil: 'domcontentloaded' });
+      await ownerPage.getByTestId('incident-history-btn').waitFor({ state: 'visible', timeout: 10000 });
+      await ownerPage.getByTestId('incident-history-btn').click();
+      const histModal = ownerPage.getByTestId('incident-history-modal');
+      await histModal.waitFor({ state: 'visible', timeout: 8000 });
+      await histModal.getByText('E2E Blind Hazmat Drill').first().waitFor({ state: 'visible', timeout: 8000 });
+      await histModal.locator('button.history-item-btn').filter({ hasText: 'E2E Blind Hazmat Drill' }).first().click();
+      const logModal = ownerPage.getByTestId('incident-log-modal');
+      await logModal.waitFor({ state: 'visible', timeout: 8000 });
+      const text = await logModal.innerText();
+      assert(text.includes('Shared Feed (1)') && text.includes('Map Pins (1)'), `Expected Shared Feed (1) & Map Pins (1) in closed report, got:\n${text.slice(0, 400)}`);
+      return 'cockpit history + feed/pin debrief verified';
+    });
   } finally {
     if (activeCreatedIncidentId && activeCreatedOwnerToken) {
       await apiJson(`/api/incidents/${activeCreatedIncidentId}/end`, {
@@ -618,7 +693,7 @@ async function main() {
         headers: { 'x-owner-token': activeCreatedOwnerToken },
       }).catch(() => undefined);
     }
-    await apiJson('/api/control/fault', { method: 'POST', body: JSON.stringify({ kind: 'clear' }) }).catch(() => undefined);
+    await apiJson('/api/control/fault', { method: 'DELETE' }).catch(() => undefined);
     await browser.close();
     stopBridge?.();
   }

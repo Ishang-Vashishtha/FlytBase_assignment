@@ -253,9 +253,10 @@ export function createApp(opts: AppOptions) {
 
   app.get('/api/devices', async (req, res) => {
     if (
-      req.header('x-participant-token') ||
-      req.header('x-invite-token') ||
-      (typeof req.query.token === 'string' && req.query.token.length > 0)
+      !bugRegistry.has('scope_leak') &&
+      (req.header('x-participant-token') ||
+        req.header('x-invite-token') ||
+        (typeof req.query.token === 'string' && req.query.token.length > 0))
     ) {
       return res.status(403).json({ error: 'Incident access cannot list operator fleet devices' });
     }

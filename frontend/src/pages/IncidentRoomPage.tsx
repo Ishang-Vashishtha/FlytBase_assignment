@@ -289,6 +289,7 @@ export function IncidentRoomPage() {
   const peerConnsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const participantsRef = useRef<IncidentParticipant[]>([]);
   participantsRef.current = participants;
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
   const offlineQueueRef = useRef<Array<{ label: string; run: () => Promise<void> }>>([]);
   const flushingQueueRef = useRef(false);
 
@@ -555,7 +556,10 @@ export function IncidentRoomPage() {
             .catch(() => undefined);
           fetchMessages(id, auth)
             .then((mRes) => {
-              if (!cancelled) setMessages(mRes.messages);
+              if (!cancelled) {
+                for (const m of mRes.messages) seenMessageIdsRef.current.add(m.id);
+                setMessages(mRes.messages);
+              }
             })
             .catch(() => undefined);
         }
@@ -745,6 +749,7 @@ export function IncidentRoomPage() {
 
       if (Array.isArray(payload)) {
         const list = payload as IncidentChatMessage[];
+        for (const m of list) seenMessageIdsRef.current.add(m.id);
         setMessages(list);
         if (myPid) {
           const pending = list.filter(
@@ -756,7 +761,8 @@ export function IncidentRoomPage() {
       }
       const msg = payload as IncidentChatMessage;
       if (!msg?.id) return;
-      let wasNew = false;
+      const wasNew = !seenMessageIdsRef.current.has(msg.id);
+      seenMessageIdsRef.current.add(msg.id);
       setMessages((prev) => {
         const idx = prev.findIndex((x) => x.id === msg.id);
         if (idx >= 0) {
@@ -764,7 +770,6 @@ export function IncidentRoomPage() {
           copy[idx] = msg;
           return copy;
         }
-        wasNew = true;
         return [...prev, msg];
       });
       if (wasNew && myPid && msg.targetParticipantIds.includes(myPid)) {
@@ -1415,13 +1420,14 @@ export function IncidentRoomPage() {
 
   useEffect(() => {
     if (!incident || incident.status !== 'active' || !role || role === 'owner' || !authCreds) return;
-    if (briefAutoShownRef.current === incident.id) return;
+    const checkKey = `${incident.id}:${role}`;
+    if (briefAutoShownRef.current === checkKey) return;
+    briefAutoShownRef.current = checkKey;
     const elapsedMs = syncedNow() - incident.startedAt;
     if (elapsedMs >= 30_000) {
-      briefAutoShownRef.current = incident.id;
       void handleOpenBrief(true);
     }
-  }, [incident?.id, incident?.status, incident?.startedAt, role, authCreds]);
+  }, [incident?.id, incident?.status, incident?.startedAt, role, Boolean(authCreds)]);
 
   const selfParticipant =
     role === 'owner'

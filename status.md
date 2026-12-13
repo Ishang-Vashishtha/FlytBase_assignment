@@ -117,13 +117,39 @@ Full start-to-now technical ledger detailing **approach, internal logic, exact f
   - `ParticipantsTree.tsx`: Collapsible hierarchical invite folder-tree with `LIVE` camera icon in front of active streamers, `@Tag` shortcut button, scoped Kick/Leave cascades, plus hosted tabs (`Feed`, `Chat`, `Pins`, `Activity`). Clicking active tab twice closes the popover.
   - `FieldFeedView.tsx`: Camera/Screen `Go Live` controls, compact `112x74` photo/video thumbnails + lightbox, `Snap Drone Frame` (attaching drone coords/battery/altitude snapshot), GPS tag, annotation selector, `Discuss` & auto-closing `Locate`.
   - `ChatPanelView.tsx`: Quick tag chips (`@all`, `@droneteam`, `@responders`, active `@<type>`), live `@` autocomplete, one-tap quick replies, Priority toggle, context selector (`Pin`, `Drone`, `Reply`), `Action Required` pending-ack banner, `Acknowledge` button + `Ack X/Y` breakdown, bounded recent-message scrolling viewport (`max-height: 122px`).
-  - `AnnotationsPanelView.tsx` & `AnnotationDetailModal.tsx`: Shape/category drawing & editing (`Owner`/`Responder` all vs `Observer` own), plus clicking a map annotation opens `AnnotationDetailModal` showing full creation/update history, attached Feed items, linked Chat messages/acks, and actions.
-  - `InviteLinksSection.tsx`, `QrCodeSvg.tsx`, `IncidentSettingsFields.tsx`, `SituationBriefModal.tsx` (auto-opens for >30s late joiners + persistent `Brief` button), `IncidentLogModal.tsx` (5 reviewer tabs: `Timeline` + search + `Simulator` filter, `Who & When`, `Shared Feed` thumbnails/lightbox, `Chat & Acks`, `Map Pins`), `IncidentHistoryModal.tsx`, `AlertToasts.tsx` (supports `Acknowledge` & `Jump to Incident` callbacks).
+  - `AnnotationsPanelView.tsx` & `AnnotationDetailModal.tsx`: Shape/category drawing & editing (`Owner`/`Responder` all vs `Observer` own), clicking a map annotation opens `AnnotationDetailModal` showing full creation/update history, attached Feed items, linked Chat messages/acks, and one-tap **`🛸 Look Here`** (`onAskDroneLook`) sending a priority `@droneteam` request linked to the marker coordinate (`XC-2`).
+  - `InviteLinksSection.tsx`, `QrCodeSvg.tsx`, `IncidentSettingsFields.tsx`, `SituationBriefModal.tsx` (auto-opens once on entry for >30s late joiners + persistent `Brief` button), `IncidentLogModal.tsx` (5 reviewer tabs: `Timeline` + search + `Simulator` filter, `Who & When`, `Shared Feed` thumbnails/lightbox, `Chat & Acks`, `Map Pins`), `IncidentHistoryModal.tsx`, `AlertToasts.tsx` (supports `Acknowledge`, `Locate`, & `Jump to Incident` callbacks).
 
 ---
 
-## 5. Remaining Work Queue
+## 5. Non-Functional Hardening, Extensions (`NFR-1`–`NFR-5`, `XC-1`–`XC-3`) & Blind Testing Suite
 
-- **Completed through Section 7.5 (`FR-1.1` – `FR-5.3`) + Observer Read-Only Mode**: Checked `[x]` in `requirements_checklist.md`.
-- **§8 NFRs & §6/§7.6 Extensions (`XC-1` – `XC-3`)**: Freshness watchdog logging (drone/video delayed, stale, offline, simulator disconnect), network resilience verification, stationary-participant & look-here alerts.
-- **Part 2 Testing Assignment**: Blind semantic multi-user Playwright + Oracle E2E test suite & externally toggleable realistic `--bug=` switches covering Levels 1–3.
+### NFR & Cross-Cutting Additions
+- **Backend Health, Stationary & Simulator Watchdog (`backend/src/incidents/manager.ts`, `backend/src/app.ts`)**:
+  - `IncidentManager.checkActiveHealthAndStationary(now, stationaryThresholdMs = 120_000)` runs on a 2s interval in `app.ts` to log telemetry freshness transitions (`live -> delayed -> stale -> disconnected -> recovered`) using `computeFreshness()`, and emits deduped `'stationary_warning'` activity + warning toast (with `Locate` action) when an active responder stays stationary >=120s.
+  - `IncidentManager.recordSimConnectionChange(connected)` logs simulator connect/disconnect events directly into the active incident timeline (`simulator` category).
+  - `POST /api/incidents/:id/client-event` (`reportClientEvent()` in `backend/src/incidents/manager.ts`, `frontend/src/api/incidents.ts`) logs client-side WebRTC `video_health` transitions (`frozen`, `flicker`, `degraded`, `stutter`, `reconnecting`, restored `live`) from `VideoTile.tsx`.
+- **Network Resilience & Priority Degradation (`frontend/src/pages/IncidentRoomPage.tsx`, `frontend/src/components/VideoTile.tsx`)**:
+  - **Offline Auto-Queue (`NFR-3.1`)**: `IncidentRoomPage.tsx` queues failed network/offline Chat sends, Acknowledgments, and Field Feed posts (`shouldQueueOffline()`, never swallowing 4xx auth/read-only/closed errors) and replays them sequentially when `socketClient` or `window.online` recovers.
+  - **Low-Bandwidth Priority Degradation (`NFR-3.2`)**: In `All` multi-drone grid mode (`VideoTile.tsx`), when `signalHealth` lag/drops or `videoHealth` stutter/degrade or socket reconnect are detected, secondary background video feeds auto-pause (`paused (low-bw)`) to preserve telemetry + active focused FPV, with an explicit operator `Override` button.
+- **Blind Bug Catch Fixes Discovered Live (`frontend/src/pages/IncidentRoomPage.tsx`, `frontend/src/styles.css`)**:
+  - Fixed React 18 deferred updater race in `INCIDENT_MESSAGES_TOPIC` subscription using `seenMessageIdsRef` so `@mention` tag toast alerts pop reliably in Chrome.
+  - Fixed `briefAutoShownRef` check key (`${incident.id}:${role}`) so `SituationBriefModal` checks late-joiner >30s status once per entry and does not interrupt early joiners at 30s.
+  - Fixed Incident Room `.toasts` overlap over the upper-right `Roster / Feed / Chat / Pins` vertical rail (`.cockpit:has(.participants-widget) .toasts` centered top-map on desktop, `right: 84px` on mobile, `pointer-events: none` wrapper).
+
+### Runtime-Toggleable Bug Switch Registry (`FR-1`–`FR-5` / Levels 1–3)
+- **Backend Registry & Control Endpoints (`backend/src/bugs.ts`, `backend/src/app.ts`)**:
+  - `bugRegistry` + `GET/POST /api/__bug_switch` (emitting `'debug:bugs'` over Socket.IO) + CLI helper `scripts/bug.mjs` (`status | on <id...> | disable <id> | off`).
+  - Frontend live mirror (`frontend/src/utils/bugFlags.ts`: `initBugFlagsSync`, `hasInjectedBug`, `useInjectedBugs`, `setInjectedBugsForTest`).
+  - 6 toggleable defects: `double_join`, `stale_looks_live`, `video_label_mismatch`, `scope_leak`, `missed_ack_log`, `closed_mutation_leak`.
+
+### Blind Multi-Browser E2E Harness (`tests-e2e/`)
+- **Blind Containerized Runner (`tests-e2e/Dockerfile`, `tests-e2e/package.json`, `tests-e2e/run.mjs`)**:
+  - Built atop `mcr.microsoft.com/playwright:v1.50.1-noble` + Google Chrome (`channel: 'chrome'` for H.264 WebRTC decoding) with a local TCP/UDP bridge + SDP ICE translation inside `flytbase_default` (`0` knowledge of `/api/__bug_switch` or `bugs.ts`).
+  - **9 Blind Assertions Across Levels 1–3** (`L1.1`–`L1.3`, `L2.1`–`L2.3`, `L3.1`–`L3.3`): drives 4 real browser contexts (`Owner 1440×900`, `Responder 1366×850`, `Observer 1280×800`, `Mobile 390×844`) against Control API telemetry/fault oracles, canvas frame pixel diffs, Drone Snap Feed, Pin Draw + `@droneteam Look Here`, Offline Action Auto-Queue (`NFR-3.1`), and Cockpit `Incident History` debrief.
+  - **Verified Results**:
+    - Clean build (`0` bugs): **`9/9` PASS** (`Total: 9, Passed: 9, Failed: 0`).
+    - Injected bugs: Blindly caught all 6 bugs with failure screenshots under `tests-e2e/evidence/bugs*`.
+- **Unit & Typecheck Verification Gate**:
+  - `tsc --noEmit` across `protocol`, `backend`, `simulator`, and `frontend`: 0 errors.
+  - Vitest: `frontend` (**13 files, 52 tests**), `backend` (**3 files, 28 tests**), `simulator` (**2 files, 13 tests**) — **93/93 passing** (`requirements_checklist.md` 100% checked off `[x]`).
