@@ -170,8 +170,8 @@ export function CockpitPage() {
           <span aria-hidden="true">{mobilePanelOpen ? "▴ Hide" : "▾ Open"}</span>
         </button>
         <div className="cockpit-left-body">
-          <DeviceList />
-          <TelemetryPanel />
+          <DeviceList collapsible />
+          <TelemetryPanel collapsible />
         </div>
       </aside>
       <main className="cockpit-map">

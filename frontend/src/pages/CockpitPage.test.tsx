@@ -86,4 +86,41 @@ describe('CockpitPage active incident status & timer (FR-2.1)', () => {
     const drawerTimer = await screen.findByTestId('drawer-incident-timer');
     expect(drawerTimer).toHaveTextContent(/Running 01:3[56]/);
   });
+
+  it('allows collapsing and expanding both Devices and Telemetry sections on the homepage', async () => {
+    mockFetchActiveIncident.mockResolvedValueOnce({ active: null });
+    useTelemetryStore.getState().setDevices([
+      { id: 'dock-1', type: 'dock', name: 'Dock 1', droneId: 'drone-1' },
+      { id: 'drone-1', type: 'drone', name: 'Drone 1', dockId: 'dock-1' },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <CockpitPage />
+      </MemoryRouter>,
+    );
+
+    const devicesToggle = screen.getByTestId('devices-panel-toggle');
+    const telemetryToggle = screen.getByTestId('telemetry-panel-toggle');
+
+    expect(devicesToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(telemetryToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('device-row-drone-1')).toBeInTheDocument();
+    expect(screen.getByTestId('telemetry-battery')).toBeInTheDocument();
+
+    fireEvent.click(devicesToggle);
+    expect(devicesToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('device-row-drone-1')).not.toBeInTheDocument();
+
+    fireEvent.click(telemetryToggle);
+    expect(telemetryToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('telemetry-battery')).not.toBeInTheDocument();
+
+    fireEvent.click(devicesToggle);
+    fireEvent.click(telemetryToggle);
+    expect(devicesToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(telemetryToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('device-row-drone-1')).toBeInTheDocument();
+    expect(screen.getByTestId('telemetry-battery')).toBeInTheDocument();
+  });
 });
